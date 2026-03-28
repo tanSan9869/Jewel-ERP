@@ -1,4 +1,4 @@
-version: '3.8'
+
 
 services:
   db:
@@ -6,7 +6,7 @@ services:
     container_name: jewel_erp_db
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: password
+      POSTGRES_PASSWORD: pass1234
       POSTGRES_DB: jewel_erp
     ports:
       - "5432:5432"

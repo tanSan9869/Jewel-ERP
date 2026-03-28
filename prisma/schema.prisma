@@ -1,13 +1,293 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
-
-// Get a free hosted Postgres database in seconds: `npx create-db`
-
 generator client {
-  provider = "prisma-client"
-  output   = "../src/generated/prisma"
+  provider = "prisma-client-js"
 }
 
 datasource db {
   provider = "postgresql"
+}
+
+// User role enum
+enum Role {
+  ADMIN
+  MANAGER
+  STAFF
+}
+
+// User model for authentication and employee tracking
+model User {
+  id            String    @id @default(cuid())
+  name          String
+  email         String    @unique
+  password      String?
+  image         String?
+  role          Role      @default(STAFF)
+  branchId      String?
+  emailVerified DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relations
+  accounts      Account[]
+  sessions      Session[]
+  auditLogs     AuditLog[]
+  transactions  Transaction[]
+  invoices      Invoice[]
+}
+
+model Customer {
+  id            String    @id @default(cuid())
+  name          String
+  phone         String    @unique
+  address       String?
+  governmentId  String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relations
+  invoices      Invoice[]
+  udhariAccounts UdhariAccount[]
+  girviAccounts  GirviAccount[]
+  transactions  Transaction[]
+}
+
+enum ItemCategory {
+  GOLD
+  SILVER
+  DIAMOND
+  PLATINUM
+  OTHER
+}
+
+model InventoryItem {
+  id            String       @id @default(cuid())
+  sku           String       @unique
+  name          String
+  category      ItemCategory
+  weight        Float        // in grams
+  purity        String       // e.g., 22K, 24K, 92.5
+  makingCharges Float        // Making charges amount
+  imageUrl      String?      @db.Text
+  quantity      Int          @default(1)
+  supplierId    String?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  // Relations
+  invoiceItems  InvoiceItem[]
+}
+
+enum InvoiceStatus {
+  PAID
+  PARTIAL
+  UNPAID
+}
+
+model Invoice {
+  id            String        @id @default(cuid())
+  invoiceNumber String        @unique
+  customerId    String
+  userId        String        // Staff who created the invoice
+  totalAmount   Float
+  gstAmount     Float
+  status        InvoiceStatus @default(UNPAID)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  // Relations
+  customer      Customer      @relation(fields: [customerId], references: [id])
+  user          User          @relation(fields: [userId], references: [id])
+  items         InvoiceItem[]
+  payments      Payment[]
+  transactions  Transaction[]
+}
+
+model Settings {
+  id        String @id @default(cuid())
+  goldRate  Float  // current day gold rate per gram in INR
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model InvoiceItem {
+  id            String   @id @default(cuid())
+  invoiceId     String
+  itemId        String   // references InventoryItem
+  weight        Float    // weight of the item used in this invoice
+  makingCharges Float    // making charges for this item at invoicing time
+  goldRate      Float    // gold rate captured at invoicing time
+  gstRate       Float    @default(0.03) // fixed 3% GST
+  amount        Float    // calculated: weight*goldRate*0.1 + makingCharges
+  // Relations
+  invoice       Invoice  @relation(fields: [invoiceId], references: [id])
+  item          InventoryItem @relation(fields: [itemId], references: [id])
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  UPI
+  BANK_TRANSFER
+}
+
+model Payment {
+  id            String        @id @default(cuid())
+  invoiceId     String?
+  amount        Float
+  method        PaymentMethod
+  reference     String?       // Transaction ID or check number
+  createdAt     DateTime      @default(now())
+
+  // Relations
+  invoice       Invoice?      @relation(fields: [invoiceId], references: [id])
+  transactions  Transaction[]
+}
+
+enum AccountStatus {
+  ACTIVE
+  CLOSED
+}
+
+model UdhariAccount {
+  id            String        @id @default(cuid())
+  customerId    String
+  totalCredit   Float         @default(0)
+  balance       Float         @default(0)
+  status        AccountStatus @default(ACTIVE)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  // Relations
+  customer      Customer      @relation(fields: [customerId], references: [id])
+  payments      UdhariPayment[]
+}
+
+model UdhariPayment {
+  id              String        @id @default(cuid())
+  udhariAccountId String
+  amount          Float
+  method          PaymentMethod
+  createdAt       DateTime      @default(now())
+
+  // Relations
+  udhariAccount   UdhariAccount @relation(fields: [udhariAccountId], references: [id])
+  transactions    Transaction[]
+}
+
+model GirviAccount {
+  id            String        @id @default(cuid())
+  customerId    String
+  itemDescription String
+  weight        Float         // Weight of the pledged jewellery
+  loanAmount    Float
+  interestRate  Float         // Monthly interest rate
+  startDate     DateTime
+  dueDate       DateTime
+  status        AccountStatus @default(ACTIVE)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  // Relations
+  customer      Customer      @relation(fields: [customerId], references: [id])
+  payments      GirviPayment[]
+}
+
+model GirviPayment {
+  id              String        @id @default(cuid())
+  girviAccountId  String
+  amount          Float         // Can be interest or principal
+  isPrincipal     Boolean       @default(false)
+  method          PaymentMethod
+  createdAt       DateTime      @default(now())
+
+  // Relations
+  girviAccount    GirviAccount  @relation(fields: [girviAccountId], references: [id])
+  transactions    Transaction[]
+}
+
+enum TransactionType {
+  SALE
+  PAYMENT_RECEIVED
+  LOAN_GIVEN
+  LOAN_REPAID
+  EXPENSE
+}
+
+model Transaction {
+  id              String          @id @default(cuid())
+  type            TransactionType
+  amount          Float
+  description     String?
+  date            DateTime        @default(now())
+  
+  // Foreign keys for different transaction contexts
+  customerId      String?
+  userId          String?
+  invoiceId       String?
+  paymentId       String?
+  udhariPaymentId String?
+  girviPaymentId  String?
+  
+  // Relations
+  customer        Customer?       @relation(fields: [customerId], references: [id])
+  user            User?           @relation(fields: [userId], references: [id])
+  invoice         Invoice?        @relation(fields: [invoiceId], references: [id])
+  payment         Payment?        @relation(fields: [paymentId], references: [id])
+  udhariPayment   UdhariPayment?  @relation(fields: [udhariPaymentId], references: [id])
+  girviPayment    GirviPayment?   @relation(fields: [girviPaymentId], references: [id])
+}
+
+model AuditLog {
+  id            String    @id @default(cuid())
+  userId        String
+  action        String
+  details       String?   // JSON representation or description of action
+  createdAt     DateTime  @default(now())
+
+  // Relations
+  user          User      @relation(fields: [userId], references: [id])
+}
+
+model StoreSettings {
+  id            String    @id @default(cuid())
+  storeName     String
+  address       String
+  gstNumber     String?
+  phone         String
+  policy        String?   // Terms / Policy
+  updatedAt     DateTime  @updatedAt
+}
+
+model Account {
+  id                 String  @id @default(cuid())
+  userId             String
+  type               String
+  provider           String
+  providerAccountId  String
+  refresh_token      String?  @db.Text
+  access_token       String?  @db.Text
+  expires_at         Int?
+  token_type         String?
+  scope              String?
+  id_token           String?  @db.Text
+  session_state      String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
 }

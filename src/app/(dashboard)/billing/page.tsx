@@ -1,147 +1,132 @@
 import { prisma } from "@/lib/prisma";
-import Link from "next/link";
-import { format } from "date-fns";
-import { Invoice, InvoiceStatus } from "@prisma/client";
+import { getInvoices } from "@/app/actions/billing";
 import { InvoiceFormDialog } from "@/components/billing/InvoiceFormDialog";
-import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Search } from "lucide-react";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Badge } from "@/components/ui/badge";
+import { format } from "date-fns";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import Link from "next/link";
+import { Button } from "@/components/ui/button";
+import { FileText } from "lucide-react";
 
-// Server component – fetch invoices
-export const dynamic = "force-dynamic"; // ensure fresh data on each request
-
-type InvoiceWithRelations = Invoice & {
-  customer: { name: string } | null;
-  user: { name: string } | null;
+export const metadata = {
+  title: "Billing | Jewellery ERP",
 };
 
 export default async function BillingPage() {
-  // Fetch invoices with related customer and user
-  const invoices: InvoiceWithRelations[] = await prisma.invoice.findMany({
-    include: {
-      customer: true,
-      user: { select: { name: true } },
-    },
-    orderBy: { createdAt: "desc" },
-  });
+  const session = await getServerSession(authOptions);
+  
+  const [invoices, customers, inventoryItems] = await Promise.all([
+    getInvoices(),
+    prisma.customer.findMany({ select: { id: true, name: true } }),
+    prisma.inventoryItem.findMany({ 
+      where: { quantity: { gt: 0 } },
+      select: { id: true, name: true, sku: true, makingCharges: true, weight: true }
+    }),
+  ]);
 
-  const today = new Date();
-  const startOfDay = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-
-  const todaySales = invoices
-    .filter((inv) => inv.createdAt >= startOfDay)
-    .reduce((sum, inv) => sum + inv.totalAmount, 0);
-
-  const pendingAmount = invoices
-    .filter((inv) => inv.status !== "PAID")
-    .reduce((sum, inv) => sum + inv.totalAmount, 0);
-
-  const totalInvoices = invoices.length;
+  const totalSales = invoices.reduce((acc, inv) => acc + inv.totalAmount + inv.gstAmount, 0);
+  const pendingPaymentsAmount = invoices
+    .filter(i => i.status !== "PAID")
+    .reduce((acc, inv) => acc + inv.totalAmount + inv.gstAmount, 0);
 
   return (
-    <section className="p-6 max-w-5xl mx-auto space-y-6">
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-bold mb-1">Billing</h1>
-          <p className="text-muted-foreground text-sm">Create and manage customer invoices.</p>
+    <div className="flex-1 space-y-4 p-4 md:p-8 pt-6">
+      <div className="flex items-center justify-between space-y-2">
+        <h2 className="text-3xl font-bold tracking-tight">Billing & Invoices</h2>
+        <div className="flex items-center space-x-2">
+          {session?.user?.id && (
+            <InvoiceFormDialog 
+              customers={customers} 
+              inventoryItems={inventoryItems} 
+              userId={session.user.id} 
+            />
+          )}
         </div>
-        <InvoiceFormDialog />
       </div>
 
-      {/* Summary cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
         <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium">Today&apos;s Sales</CardTitle>
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+            <CardTitle className="text-sm font-medium">Total Revenue</CardTitle>
           </CardHeader>
           <CardContent>
-            <p className="text-2xl font-bold">₹{todaySales.toLocaleString(undefined, { maximumFractionDigits: 0 })}</p>
+            <div className="text-2xl font-bold">₹{totalSales.toFixed(2)}</div>
           </CardContent>
         </Card>
         <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium">Pending Payments</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <p className="text-2xl font-bold">₹{pendingAmount.toLocaleString(undefined, { maximumFractionDigits: 0 })}</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-sm font-medium">Total Invoices</CardTitle>
           </CardHeader>
           <CardContent>
-            <p className="text-2xl font-bold">{totalInvoices}</p>
+            <div className="text-2xl font-bold">{invoices.length}</div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+            <CardTitle className="text-sm font-medium">Pending Payments</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="text-2xl font-bold text-red-500">
+              ₹{pendingPaymentsAmount.toFixed(2)}
+            </div>
           </CardContent>
         </Card>
       </div>
 
-      {/* Filters and table */}
-      <div className="space-y-3">
-        <div className="flex flex-col sm:flex-row gap-3 sm:items-center sm:justify-between">
-          <div className="flex items-center gap-2 max-w-xs">
-            <Search className="w-4 h-4 text-muted-foreground" />
-            <Input
-              placeholder="Search by invoice number or customer..."
-              className="h-8"
-              name="invoiceSearch"
-            />
-          </div>
-          <div className="flex gap-2 items-center">
-            <span className="text-xs text-muted-foreground">Status</span>
-            <Select name="statusFilter" defaultValue="ALL">
-              <SelectTrigger className="h-8 w-[140px]">
-                <SelectValue placeholder="All" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="ALL">All</SelectItem>
-                <SelectItem value="PAID">Paid</SelectItem>
-                <SelectItem value="PARTIAL">Partial</SelectItem>
-                <SelectItem value="UNPAID">Unpaid</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-
-        {/* NOTE: Filters are currently client-driven; for now we render all and leave UI elements for future enhancement. */}
-        {invoices.length === 0 ? (
-          <p className="text-muted-foreground text-sm">No invoices found.</p>
-        ) : (
-          <div className="rounded-md border overflow-hidden">
-            <table className="w-full border-collapse text-sm">
-              <thead className="bg-gray-100">
-                <tr>
-                  <th className="p-2 text-left">#</th>
-                  <th className="p-2 text-left">Invoice #</th>
-                  <th className="p-2 text-left">Customer</th>
-                  <th className="p-2 text-left">Created By</th>
-                  <th className="p-2 text-right">Amount (₹)</th>
-                  <th className="p-2 text-left">Status</th>
-                  <th className="p-2 text-left">Date</th>
-                </tr>
-              </thead>
-              <tbody>
-                {invoices.map((inv, idx) => (
-                  <tr key={inv.id} className={idx % 2 === 0 ? "bg-white" : "bg-gray-50"}>
-                    <td className="p-2 align-middle">{idx + 1}</td>
-                    <td className="p-2 align-middle font-mono text-xs">{inv.invoiceNumber}</td>
-                    <td className="p-2 align-middle">
-                      <Link href={`/billing/${inv.id}`} className="text-primary hover:underline">
-                        {inv.customer?.name}
+      <Card>
+        <CardHeader>
+          <CardTitle>Recent Invoices</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Invoice #</TableHead>
+                <TableHead>Customer</TableHead>
+                <TableHead>Date</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead className="text-right">Amount</TableHead>
+                <TableHead></TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {invoices.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={6} className="text-center h-24">
+                    No invoices found.
+                  </TableCell>
+                </TableRow>
+              ) : (
+                invoices.map((invoice) => (
+                  <TableRow key={invoice.id}>
+                    <TableCell className="font-medium">{invoice.invoiceNumber}</TableCell>
+                    <TableCell>{invoice.customer.name}</TableCell>
+                    <TableCell>{format(new Date(invoice.createdAt), "dd MMM yyyy")}</TableCell>
+                    <TableCell>
+                      <Badge variant={invoice.status === "PAID" ? "default" : "secondary"}>
+                        {invoice.status}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="text-right">
+                      ₹{(invoice.totalAmount + invoice.gstAmount).toFixed(2)}
+                    </TableCell>
+                    <TableCell>
+                      <Link href={`/billing/${invoice.id}`}>
+                        <Button variant="ghost" size="icon">
+                          <FileText className="h-4 w-4" />
+                        </Button>
                       </Link>
-                    </td>
-                    <td className="p-2 align-middle">{inv.user?.name ?? "-"}</td>
-                    <td className="p-2 align-middle text-right">{inv.totalAmount.toLocaleString()}</td>
-                    <td className="p-2 align-middle capitalize">{inv.status.toLowerCase()}</td>
-                    <td className="p-2 align-middle">{format(inv.createdAt, "PPP p")}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-    </section>
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+    </div>
   );
 }

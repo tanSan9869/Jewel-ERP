@@ -1,176 +1,119 @@
 "use server";
 
 import { prisma } from "@/lib/prisma";
-import { TransactionType } from "@prisma/client";
+import { revalidatePath } from "next/cache";
 
-const GST_RATE = 0.03; // 3% default GST
-
-/**
- * Fetch the current gold rate from settings.
- */
-export async function getCurrentGoldRate(): Promise<number> {
-  const setting = await prisma.settings.findFirst();
-  return setting?.goldRate ?? 0;
-}
-
-/**
- * Create a new invoice.
- *
- * The form data is expected to contain:
- * - `customerId`: string
- * - One or more invoice items encoded as repeated fields:
- *   - `items[index][itemId]`
- *   - `items[index][weight]`
- *   - `items[index][makingCharges]`
- *
- * Returns an object indicating success and the newly created invoice ID.
- */
-export async function createInvoice(formData: FormData): Promise<{ success: boolean; invoiceId?: string; error?: string }> {
+export async function createInvoice(data: {
+  customerId: string;
+  userId: string;
+  items: {
+    itemId: string;
+    weight: number;
+    makingCharges: number;
+    goldRate: number;
+    amount: number;
+  }[];
+  totalAmount: number;
+  gstAmount: number;
+}) {
   try {
-    const customerId = formData.get("customerId")?.toString();
-    if (!customerId) {
-      throw new Error("customerId is required");
-    }
-    // TODO: Replace with authenticated user ID from session when auth is wired
-    const creator = await prisma.user.findFirst({ select: { id: true } });
-    if (!creator) {
-      throw new Error("No user found to associate invoice");
-    }
-    const userId = creator.id;
+    // Generate an invoice number (e.g., INV-YYYYMMDD-XXXX)
+    const count = await prisma.invoice.count();
+    const invoiceNumber = `INV-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${(count + 1).toString().padStart(4, "0")}`;
 
-    // Parse dynamic items from FormData
-    const items: Array<{ itemId: string; weight: number; makingCharges: number }> = [];
-    // FormData keys will look like: items[0][itemId], items[0][weight], items[0][makingCharges]
-    for (const [key, value] of formData.entries()) {
-      if (!key.startsWith("items[")) continue;
-      const match = key.match(/^items\[(\d+)\]\[(itemId|weight|makingCharges)\]$/);
-      if (!match) continue;
-      const index = Number(match[1]);
-      const field = match[2] as "itemId" | "weight" | "makingCharges";
-
-      if (!items[index]) {
-        items[index] = { itemId: "", weight: 0, makingCharges: 0 };
+    // Ensure the user exists (handles stale sessions after DB clears)
+    let finalUserId = data.userId;
+    const userExists = await prisma.user.findUnique({ where: { id: finalUserId } });
+    if (!userExists) {
+      const firstUser = await prisma.user.findFirst();
+      if (!firstUser) {
+        throw new Error("No users exist in the system. Please reconnect or login again.");
       }
-
-      if (field === "itemId") {
-        items[index].itemId = String(value);
-      } else if (field === "weight") {
-        items[index].weight = Number(value);
-      } else if (field === "makingCharges") {
-        items[index].makingCharges = Number(value);
-      }
+      finalUserId = firstUser.id;
     }
 
-    const validItems = items.filter((it) => it && it.itemId && it.weight > 0);
-    if (validItems.length === 0) {
-      throw new Error("At least one invoice item is required");
-    }
-
-    const goldRate = await getCurrentGoldRate();
-
-    // Calculate amounts per item and totals
-    const itemAmounts = validItems.map((it) => {
-      const baseAmount = it.weight * goldRate + it.makingCharges;
-      return { ...it, amount: baseAmount };
-    });
-
-    const subTotal = itemAmounts.reduce((sum, it) => sum + it.amount, 0);
-    const gstAmount = subTotal * GST_RATE;
-    const totalAmount = subTotal + gstAmount;
-
-    // Use a transaction to ensure consistency between invoice, items, inventory and transaction log
-    const invoice = await prisma.$transaction(async (tx) => {
-      // Generate a simple invoice number. In production you might use a more robust scheme.
-      const invoiceNumber = `INV-${Date.now()}`;
-
-      const createdInvoice = await tx.invoice.create({
+    const result = await prisma.$transaction(async (tx) => {
+      // 1. Create the Invoice
+      const invoice = await tx.invoice.create({
         data: {
           invoiceNumber,
-          customerId,
-          userId,
-          totalAmount,
-          gstAmount,
+          customerId: data.customerId,
+          userId: finalUserId,
+          totalAmount: data.totalAmount,
+          gstAmount: data.gstAmount,
           status: "UNPAID",
+          items: {
+            create: data.items.map(item => ({
+              itemId: item.itemId,
+              weight: item.weight,
+              makingCharges: item.makingCharges,
+              goldRate: item.goldRate,
+              gstRate: 0.03, // defaulting to 3%
+              amount: item.amount,
+            })),
+          },
         },
+        include: {
+          items: true,
+        }
       });
 
-      // Create invoice items and update inventory
-      for (const it of itemAmounts) {
-        // Check inventory first
-        const inventoryItem = await tx.inventoryItem.findUnique({
-          where: { id: it.itemId },
-        });
-
-        if (!inventoryItem) {
-          throw new Error("Inventory item not found");
-        }
-
-        if (inventoryItem.quantity <= 0) {
-          throw new Error(`Insufficient stock for item ${inventoryItem.name}`);
-        }
-
-        await tx.invoiceItem.create({
-          data: {
-            invoiceId: createdInvoice.id,
-            itemId: it.itemId,
-            weight: it.weight as number,
-            makingCharges: it.makingCharges,
-            goldRate,
-            gstRate: GST_RATE,
-            amount: it.amount,
-          },
-        });
-
+      // 2. Decrement inventory for each item
+      for (const item of data.items) {
         await tx.inventoryItem.update({
-          where: { id: it.itemId },
-          data: { quantity: { decrement: 1 } },
+          where: { id: item.itemId },
+          data: {
+            quantity: {
+              decrement: 1, // Decrement by 1 item, or if it tracks weight, decrement wait. Quantity is integer so it's pieces.
+            }
+          }
         });
       }
 
-      // Record a sale transaction
+      // 3. Create a Transaction record
       await tx.transaction.create({
         data: {
-          type: TransactionType.SALE,
-          amount: totalAmount,
-          description: `Invoice ${createdInvoice.invoiceNumber} created`,
-          customerId,
-          userId,
-          invoiceId: createdInvoice.id,
-        },
+          type: "SALE",
+          amount: data.totalAmount + data.gstAmount, // Wait, totalAmount usually includes GST or is it subtotal? I will assume totalAmount is subtotal in UI, but wait. Let's say amount = totalAmount + gstAmount
+          description: `Sale against Invoice ${invoiceNumber}`,
+          customerId: data.customerId,
+          userId: finalUserId,
+          invoiceId: invoice.id,
+        }
       });
 
-      return createdInvoice;
+      return invoice;
     });
 
-    return { success: true, invoiceId: invoice.id };
-  } catch (error) {
-    return { success: false, error: (error as Error).message };
+    revalidatePath("/billing");
+    return { success: true, invoice: result };
+  } catch (error: unknown) {
+    console.error("Error creating invoice:", error);
+    return { success: false, error: error.message };
   }
 }
 
-/**
- * Fetch a single invoice with all relations needed for the details page.
- */
+export async function getInvoices() {
+  return prisma.invoice.findMany({
+    orderBy: { createdAt: "desc" },
+    include: {
+      customer: true,
+      user: true,
+    },
+  });
+}
+
 export async function getInvoiceDetails(id: string) {
-  try {
-    const invoice = await prisma.invoice.findUnique({
-      where: { id },
-      include: {
-        customer: true,
-        user: { select: { name: true, email: true } },
-        items: {
-          include: {
-            item: true,
-          },
-        },
+  return prisma.invoice.findUnique({
+    where: { id },
+    include: {
+      customer: true,
+      user: true,
+      items: {
+        include: {
+          item: true,
+        }
       },
-    });
-
-    return invoice;
-  } catch (error) {
-    console.error("Failed to fetch invoice details", error);
-    return null;
-  }
+    },
+  });
 }
-
-

@@ -1,121 +1,132 @@
+import { getInvoiceDetails } from "@/app/actions/billing";
 import { notFound } from "next/navigation";
-import { prisma } from "@/lib/prisma";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { format } from "date-fns";
-import Link from "next/link";
 import { Button } from "@/components/ui/button";
+import { Printer, ArrowLeft } from "lucide-react";
+import Link from "next/link";
+import { Badge } from "@/components/ui/badge";
 
-type InvoicePageProps = {
-  params: { id: string };
+export const metadata = {
+  title: "Invoice Print | Jewellery ERP",
 };
 
-export default async function InvoiceDetailsPage({ params }: InvoicePageProps) {
-  const invoice = await prisma.invoice.findUnique({
-    where: { id: params.id },
-    include: {
-      customer: true,
-      user: { select: { name: true } },
-      items: {
-        include: { item: true },
-      },
-    },
-  });
+export default async function InvoicePage({ params }: { params: { id: string } }) {
+  const invoice = await getInvoiceDetails(params.id);
 
   if (!invoice) {
-    return notFound();
+    notFound();
   }
 
-  const store = await prisma.storeSettings.findFirst();
-
-  const subTotal = invoice.items.reduce((sum, it) => sum + it.amount, 0);
-  const gst = invoice.gstAmount;
-  const total = invoice.totalAmount;
+  // Calculate totals
+  const subTotal = invoice.totalAmount;
+  const gstAmount = invoice.gstAmount;
+  const grandTotal = subTotal + gstAmount;
 
   return (
-    <div className="p-6 max-w-3xl mx-auto">
-      <div className="flex justify-between items-start mb-6 print:mb-4">
-        <div>
-          <h1 className="text-2xl font-bold">{store?.storeName ?? "Invoice"}</h1>
-          {store?.address && <p className="text-sm text-muted-foreground whitespace-pre-line">{store.address}</p>}
-          {store?.phone && <p className="text-sm text-muted-foreground">Phone: {store.phone}</p>}
-          {store?.gstNumber && <p className="text-sm text-muted-foreground">GSTIN: {store.gstNumber}</p>}
-        </div>
-        <div className="text-right text-sm">
-          <p className="font-semibold">Invoice #{invoice.invoiceNumber}</p>
-          <p>Date: {format(invoice.createdAt, "PPP p")}</p>
-          <p>Status: <span className="capitalize">{invoice.status.toLowerCase()}</span></p>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-2 gap-4 mb-6 text-sm">
-        <div className="border rounded-md p-3">
-          <p className="font-semibold mb-1">Bill To</p>
-          <p>{invoice.customer?.name}</p>
-          {invoice.customer?.phone && <p>Phone: {invoice.customer.phone}</p>}
-          {invoice.customer?.address && <p className="whitespace-pre-line">{invoice.customer.address}</p>}
-        </div>
-        <div className="border rounded-md p-3">
-          <p className="font-semibold mb-1">Created By</p>
-          <p>{invoice.user?.name ?? "System"}</p>
-        </div>
-      </div>
-
-      <div className="border rounded-md overflow-hidden mb-4">
-        <table className="w-full text-sm border-collapse">
-          <thead className="bg-muted">
-            <tr>
-              <th className="p-2 text-left">Item</th>
-              <th className="p-2 text-left">SKU</th>
-              <th className="p-2 text-right">Weight (g)</th>
-              <th className="p-2 text-right">Gold Rate (₹/g)</th>
-              <th className="p-2 text-right">Making (₹)</th>
-              <th className="p-2 text-right">Amount (₹)</th>
-            </tr>
-          </thead>
-          <tbody>
-            {invoice.items.map((row) => (
-              <tr key={row.id} className="odd:bg-white even:bg-muted/40">
-                <td className="p-2">{row.item?.name}</td>
-                <td className="p-2 text-xs text-muted-foreground">{row.item?.sku}</td>
-                <td className="p-2 text-right">{row.weight.toFixed(2)}</td>
-                <td className="p-2 text-right">{row.goldRate.toLocaleString()}</td>
-                <td className="p-2 text-right">{row.makingCharges.toLocaleString()}</td>
-                <td className="p-2 text-right">{(row.weight * row.goldRate + row.makingCharges).toLocaleString()}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      <div className="flex justify-end mb-8 text-sm">
-        <div className="w-64 border rounded-md p-3 space-y-1">
-          <div className="flex justify-between">
-            <span className="text-muted-foreground">Subtotal</span>
-            <span>₹{subTotal.toFixed(2)}</span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-muted-foreground">GST</span>
-            <span>₹{gst.toFixed(2)}</span>
-          </div>
-          <div className="flex justify-between font-semibold border-t pt-2 mt-1">
-            <span>Total</span>
-            <span>₹{total.toFixed(2)}</span>
-          </div>
-        </div>
-      </div>
-
-      {store?.policy && (
-        <p className="text-xs text-muted-foreground border-t pt-3 whitespace-pre-line mb-6">
-          {store.policy}
-        </p>
-      )}
-
-      <div className="flex justify-end print:hidden mt-2">
-        <Link href={`/api/billing/${invoice.id}/pdf`} target="_blank">
-          <Button className="px-4 py-2 rounded-md bg-black text-white text-sm hover:bg-black/90">
-            Download PDF
+    <div className="flex-1 space-y-4 p-4 md:p-8 pt-6 max-w-4xl mx-auto">
+      <div className="flex justify-between items-center print:hidden">
+        <Link href="/billing">
+          <Button variant="ghost">
+            <ArrowLeft className="h-4 w-4 mr-2" /> Back to Invoices
           </Button>
         </Link>
+        <Button onClick={() => window.print()}>
+          <Printer className="h-4 w-4 mr-2" /> Print Invoice
+        </Button>
       </div>
+
+      <Card className="print:shadow-none print:border-none">
+        <CardHeader className="text-center border-b pb-4">
+          <CardTitle className="text-3xl font-bold tracking-tight uppercase">Jewellery ERP Store</CardTitle>
+          <p className="text-sm text-muted-foreground">123 Market Street, Mumbai, India</p>
+          <p className="text-sm text-muted-foreground">GSTIN: 27AABCU9603R1ZN</p>
+        </CardHeader>
+        <CardContent className="pt-6">
+          <div className="grid grid-cols-2 gap-4 mb-8">
+            <div>
+              <h3 className="font-semibold text-lg mb-2">Billed To:</h3>
+              <p className="font-medium text-lg">{invoice.customer.name}</p>
+              <p className="text-muted-foreground">{invoice.customer.phone}</p>
+              {invoice.customer.address && <p className="text-muted-foreground">{invoice.customer.address}</p>}
+            </div>
+            <div className="text-right">
+              <h3 className="font-semibold text-lg mb-2">Invoice Details:</h3>
+              <p><strong>Invoice #:</strong> {invoice.invoiceNumber}</p>
+              <p><strong>Date:</strong> {format(new Date(invoice.createdAt), "dd MMM yyyy")}</p>
+              <p>
+                <strong>Status:</strong> 
+                <Badge variant={invoice.status === "PAID" ? "default" : "secondary"} className="ml-2">
+                  {invoice.status}
+                </Badge>
+              </p>
+            </div>
+          </div>
+
+          <div className="border rounded-lg overflow-hidden mb-8">
+            <Table>
+              <TableHeader>
+                <TableRow className="bg-muted/50 border-b">
+                  <TableHead>Item / Description</TableHead>
+                  <TableHead className="text-right">Weight (g)</TableHead>
+                  <TableHead className="text-right">Rate</TableHead>
+                  <TableHead className="text-right">Making Chg.</TableHead>
+                  <TableHead className="text-right">Amount</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {invoice.items.map((item) => (
+                  <TableRow key={item.id}>
+                    <TableCell className="font-medium">{item.item.name}</TableCell>
+                    <TableCell className="text-right">{item.weight}</TableCell>
+                    <TableCell className="text-right">₹{item.goldRate.toFixed(2)}</TableCell>
+                    <TableCell className="text-right">₹{item.makingCharges.toFixed(2)}</TableCell>
+                    <TableCell className="text-right font-medium">₹{item.amount.toFixed(2)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+
+          <div className="flex justify-end border-t pt-4">
+            <div className="w-64 space-y-2 text-right">
+              <div className="flex justify-between text-muted-foreground">
+                <span>Subtotal:</span>
+                <span>₹{subTotal.toFixed(2)}</span>
+              </div>
+              <div className="flex justify-between text-muted-foreground">
+                <span>GST (3%):</span>
+                <span>₹{gstAmount.toFixed(2)}</span>
+              </div>
+              <div className="flex justify-between font-bold text-xl pt-2 border-t">
+                <span>Grand Total:</span>
+                <span>₹{grandTotal.toFixed(2)}</span>
+              </div>
+            </div>
+          </div>
+          
+          <div className="mt-16 text-center text-sm text-muted-foreground">
+            <p>Thank you for your business!</p>
+            <p>This is a computer-generated invoice.</p>
+          </div>
+        </CardContent>
+      </Card>
+      {/* Script to enable print button to do window.print() */}
+      <script
+        dangerouslySetInnerHTML={{
+          __html: `
+            document.addEventListener('DOMContentLoaded', () => {
+              const printBtns = document.querySelectorAll('button');
+              printBtns.forEach(btn => {
+                if (btn.innerText.includes('Print')) {
+                  btn.onclick = () => window.print();
+                }
+              });
+            });
+          `,
+        }}
+      />
     </div>
   );
 }

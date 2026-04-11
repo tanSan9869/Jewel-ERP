@@ -131,13 +131,11 @@ export function InventoryFormDialog({ initialData, trigger }: Props) {
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        {trigger ? trigger : (
+      <DialogTrigger render={trigger ? trigger : (
           <Button>
             <Plus className="mr-2 h-4 w-4" /> Add Item
           </Button>
-        )}
-      </DialogTrigger>
+      )} />
       <DialogContent className="sm:max-w-106.25 sm:max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{isEditing ? "Edit Inventory Item" : "Add New Inventory Item"}</DialogTitle>
